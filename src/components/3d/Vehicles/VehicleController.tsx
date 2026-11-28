@@ -98,15 +98,17 @@ export default function VehicleController() {
 
   const config = VEHICLE_CONFIGS[vehicleModel] || VEHICLE_CONFIGS.bmw_m3
 
-  // State Variables - initialized on the road at Z=0 with calibrated ride height
-  const initialSpawnY = getRoadElevation(0) + (isHoverMode ? 1.25 : config.rideHeight)
-  const initialSpawnX = getRoadCenter(0)
+  // State Variables - initialized on the road at Z=0 with calibrated ride height & tangent alignment
+  const initialSpawnSpline = getRoadSplineSample(0)
+  const initialSpawnY = initialSpawnSpline.y + (isHoverMode ? 1.25 : config.rideHeight)
+  const initialSpawnX = initialSpawnSpline.x
+  const initialSpawnYaw = Math.atan2(-initialSpawnSpline.tx, -initialSpawnSpline.tz)
   const pos = useRef(new THREE.Vector3(initialSpawnX, initialSpawnY, 0))
   const forwardVel = useRef(0) // meters per second
   const lateralVel = useRef(0) // drift velocity (m/s)
   const verticalVel = useRef(0) // vertical velocity (m/s) for gravity and jumps
   const isGrounded = useRef(true) // authoritative ground contact tracking
-  const yawAngle = useRef(0) // radians
+  const yawAngle = useRef(initialSpawnYaw) // radians
   const currentSteerAngle = useRef(0) // dynamic smoothed steering angle (radians)
   const steeringVisual = useRef(0)
   const wheelSpin = useRef(0)
@@ -210,8 +212,10 @@ export default function VehicleController() {
     }
     if (carGroupRef.current) {
       const spawnZ = pos.current.z
-      const roadX = getRoadCenter(spawnZ)
-      const roadY = getRoadElevation(spawnZ) + (isHoverMode ? 1.25 : config.rideHeight)
+      const spline = getRoadSplineSample(spawnZ)
+      const roadX = spline.x
+      const roadY = spline.y + (isHoverMode ? 1.25 : config.rideHeight)
+      yawAngle.current = Math.atan2(-spline.tx, -spline.tz)
       pos.current.set(roadX, roadY, spawnZ)
       carGroupRef.current.position.copy(pos.current)
       carGroupRef.current.rotation.set(0, yawAngle.current, 0)
@@ -219,8 +223,9 @@ export default function VehicleController() {
       worldReadinessRegistry.vehicleTransformReady = true
     }
     if (camera) {
-      camera.position.set(pos.current.x, pos.current.y + 1.82, pos.current.z + 4.85)
-      cameraLookAtRef.current.set(pos.current.x, pos.current.y + 0.86, pos.current.z - 2.8)
+      _tempCamOffset.set(0, 1.82, 4.85).applyAxisAngle(new THREE.Vector3(0, 1, 0), yawAngle.current).add(pos.current)
+      cameraLookAtRef.current.set(0, 0.86, -2.8).applyAxisAngle(new THREE.Vector3(0, 1, 0), yawAngle.current).add(pos.current)
+      camera.position.copy(_tempCamOffset)
       camera.lookAt(cameraLookAtRef.current)
       camera.updateMatrixWorld()
       worldReadinessRegistry.cameraReady = true
@@ -266,18 +271,21 @@ export default function VehicleController() {
       if (e.repeat) return
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
 
-      // R Key: Instant Vehicle Reset / Respawn on Centerline (works in all modes including hover)
+      // R Key: Instant Vehicle Reset / Respawn on Centerline (aligned with road spline tangent)
       if (e.code === 'KeyR') {
         const curZ = pos.current.z
-        pos.current.x = getRoadCenter(curZ)
-        pos.current.y = getRoadElevation(curZ) + (isHoverMode ? 1.25 : config.rideHeight)
+        const spline = getRoadSplineSample(curZ)
+        pos.current.x = spline.x
+        pos.current.y = spline.y + (isHoverMode ? 1.25 : config.rideHeight)
         forwardVel.current = 0
         lateralVel.current = 0
         verticalVel.current = 0
-        yawAngle.current = 0
+        yawAngle.current = Math.atan2(-spline.tx, -spline.tz)
         currentSteerAngle.current = 0
         wheelSpin.current = 0
         steeringVisual.current = 0
+        bodyRoll.current = 0
+        bodyPitch.current = 0
         gearState.current = 'D'
         currentGear.current = 1
         shiftCooldownTimer.current = 0
@@ -399,11 +407,13 @@ export default function VehicleController() {
     // Before readiness validation completes: lock vehicle & camera deterministically at spawn
     if (!useLoadingStore.getState().isReady) {
       const spawnZ = pos.current.z
-      const roadX = getRoadCenter(spawnZ)
-      const roadY = getRoadElevation(spawnZ) + (isHoverMode ? 1.25 : config.rideHeight)
+      const spline = getRoadSplineSample(spawnZ)
+      const roadX = spline.x
+      const roadY = spline.y + (isHoverMode ? 1.25 : config.rideHeight)
       pos.current.set(roadX, roadY, spawnZ)
+      yawAngle.current = Math.atan2(-spline.tx, -spline.tz)
       carGroupRef.current.position.copy(pos.current)
-      carGroupRef.current.rotation.set(0, 0, 0)
+      carGroupRef.current.rotation.set(0, yawAngle.current, 0)
       carGroupRef.current.updateMatrixWorld()
 
       const persCam = state.camera as THREE.PerspectiveCamera
@@ -411,8 +421,9 @@ export default function VehicleController() {
         persCam.fov = 60
         persCam.updateProjectionMatrix()
       }
-      state.camera.position.set(pos.current.x, pos.current.y + 1.82, pos.current.z + 4.85)
-      cameraLookAtRef.current.set(pos.current.x, pos.current.y + 0.86, pos.current.z - 2.8)
+      _tempCamOffset.set(0, 1.82, 4.85).applyAxisAngle(new THREE.Vector3(0, 1, 0), yawAngle.current).add(pos.current)
+      cameraLookAtRef.current.set(0, 0.86, -2.8).applyAxisAngle(new THREE.Vector3(0, 1, 0), yawAngle.current).add(pos.current)
+      state.camera.position.copy(_tempCamOffset)
       state.camera.lookAt(cameraLookAtRef.current)
       isFirstCamFrameRef.current = true
 
@@ -736,13 +747,18 @@ export default function VehicleController() {
         }
       }
 
-      // Progressive Braking
+      // Progressive Braking & Hill Hold
       if (targetBrake > 0) {
         const decel = config.brakeDecel * (isHoverMode ? 0.65 : 1.0)
         if (forwardVel.current > 0) {
           forwardVel.current = Math.max(0, forwardVel.current - targetBrake * decel * dt)
         } else if (forwardVel.current < 0) {
           forwardVel.current = Math.min(0, forwardVel.current + targetBrake * decel * dt)
+        }
+        // Hill Hold: holding service brake at low speed locks vehicle completely stationary on slopes
+        if (Math.abs(forwardVel.current) < 0.25 && targetBrake > 0.15) {
+          forwardVel.current = 0
+          lateralVel.current = 0
         }
       }
 
@@ -844,14 +860,17 @@ export default function VehicleController() {
         Math.abs(pos.current.x - roadCx) > 130
 
       if (isOutOfBounds) {
-        pos.current.x = roadCx
-        pos.current.y = roadElevation + (isHoverMode ? 1.25 : config.rideHeight)
+        const spline = getRoadSplineSample(pos.current.z)
+        pos.current.x = spline.x
+        pos.current.y = spline.y + (isHoverMode ? 1.25 : config.rideHeight)
         forwardVel.current = 0
         lateralVel.current = 0
         verticalVel.current = 0
-        yawAngle.current = 0
+        yawAngle.current = Math.atan2(-spline.tx, -spline.tz)
         currentSteerAngle.current = 0
         wheelSpin.current = 0
+        bodyRoll.current = 0
+        bodyPitch.current = 0
         gearState.current = 'D'
         currentGear.current = 1
         shiftCooldownTimer.current = 0
@@ -865,6 +884,9 @@ export default function VehicleController() {
         }
       }
     }
+
+    // Clamp remaining accumulator debt to prevent backlog cascade after heavy frames
+    physicsAccumulator.current = Math.min(physicsAccumulator.current, FIXED_DT)
 
     // ------------------------------------------------------------------------
     // 4. Ground Alignment, Suspension & Dynamic Chassis Roll
@@ -910,10 +932,10 @@ export default function VehicleController() {
       )
     } else {
       // Wheeled car: pos.current.y is physically integrated in 120Hz substepping.
-      // Enforce strict ground collision floor to guarantee vehicle never clips through road
+      // Enforce authoritative surface ground height when grounded, and collision floor when airborne
       const surfaceFloorY = groundY + targetRideHeight
       if (isGrounded.current) {
-        pos.current.y = THREE.MathUtils.lerp(pos.current.y, surfaceFloorY, frameDelta * 22)
+        pos.current.y = surfaceFloorY
       } else {
         pos.current.y = Math.max(surfaceFloorY, pos.current.y)
       }
@@ -1764,6 +1786,12 @@ export default function VehicleController() {
       }
     }
 
+    // Ground occlusion guard: ensure camera target position never clips under road or terrain
+    const minCamY = getSurfaceHeight(_tempCamOffset.x, _tempCamOffset.z, activeBiomeConfig.id) + 0.65
+    if (_tempCamOffset.y < minCamY) {
+      _tempCamOffset.y = minCamY
+    }
+
     // Snap camera on initialization or perspective toggle to avoid 1-frame jump
     if (isFirstCamFrameRef.current || prevCamModeRef.current !== cameraPerspective) {
       state.camera.position.copy(_tempCamOffset)
@@ -1773,6 +1801,12 @@ export default function VehicleController() {
     } else {
       state.camera.position.lerp(_tempCamOffset, frameDelta * followSpeed)
       cameraLookAtRef.current.lerp(_tempCamLookAt, frameDelta * (followSpeed * 1.25))
+    }
+
+    // Camera actual position floor guard against sudden crests or steep incline cuts
+    const currentCamMinY = getSurfaceHeight(state.camera.position.x, state.camera.position.z, activeBiomeConfig.id) + 0.55
+    if (state.camera.position.y < currentCamMinY) {
+      state.camera.position.y = currentCamMinY
     }
     state.camera.lookAt(cameraLookAtRef.current)
   })
